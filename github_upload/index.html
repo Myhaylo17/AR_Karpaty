@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Карпатський маршрут · AR-сцена (лабораторна № 6)</title>
+<script src="vendor/aframe.min.js"></script>
+<script src="vendor/mindar-image-aframe.prod.js"></script>
+<style>
+  :root { --green:#1F4E3D; --amber:#E9B44C; --ink:#F4F1E8; }
+  html { background:#0b1812; } html, body { margin:0; height:100%; overflow:hidden; font-family: Inter, "Segoe UI", system-ui, sans-serif; }
+  a-scene { position:absolute; inset:0; }
+  .hud { position:fixed; left:0; right:0; z-index:20; pointer-events:none; display:flex; justify-content:center; }
+  #top { top:14px; }
+  #bottom { bottom:18px; flex-direction:column; align-items:center; gap:8px; }
+  .chip { display:inline-flex; align-items:center; gap:9px; padding:9px 16px; border-radius:999px; background:rgba(15,36,28,.82); color:var(--ink);
+          font-weight:600; font-size:15px; box-shadow:0 6px 18px rgba(0,0,0,.35); border:1px solid rgba(233,180,76,.35); transition:all .3s ease; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--amber); animation:pulse 1.2s ease-in-out infinite; }
+  .found .dot { background:#6fd08c; animation:none; }
+  .lost .dot { background:#e07a5f; animation:none; }
+  @keyframes pulse { 0%,100% { transform:scale(.7); opacity:.6 } 50% { transform:scale(1.15); opacity:1 } }
+  #hint { color:var(--ink); font-size:13px; background:rgba(15,36,28,.7); padding:6px 12px; border-radius:10px; transition:opacity .3s; }
+  #dbg { position:fixed; left:8px; top:64px; z-index:20; font:11px/1.35 ui-monospace, Menlo, monospace; color:#d8ffe5; background:rgba(0,0,0,.55); padding:6px 8px; border-radius:6px; white-space:pre; display:none; pointer-events:none; }
+  #boot { position:fixed; inset:0; z-index:30; background:#0b1812; color:var(--ink); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:14px; font-size:16px; transition:opacity .4s; }
+  #boot.hide { opacity:0; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="boot"><div class="chip"><span class="dot"></span>Завантаження сцени…</div><div style="opacity:.7;font-size:13px">Дозвольте доступ до камери</div></div>
+<div class="hud" id="top"><div class="chip" id="state"><span class="dot"></span><span id="stateTxt">Наведіть камеру на зображення на ноутбуці</span></div></div>
+<div class="hud" id="bottom"><div id="hint">Тримайте телефон за 30–50 см від екрана</div></div>
+<div id="dbg"></div>
+
+<a-scene id="scene" mindar-image="imageTargetSrc: assets/targets.mind; maxTrack: 1; uiLoading: no; uiScanning: no; uiError: no; autoStart: false;"
+         color-space="sRGB" renderer="colorManagement: true; physicallyCorrectLights: true; alpha: true" vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false"
+         embedded cursor="rayOrigin: mouse" raycaster="objects: .clickable">
+  <a-assets timeout="60000">
+    <a-asset-item id="model" src="assets/model_optimized.glb"></a-asset-item>
+    <img id="label" src="assets/karpaty_ar_label.webp">
+        <img id="shadow" src="assets/shadow.png">
+  </a-assets>
+
+  <a-camera position="0 0 0" look-controls="enabled: false" near="0.01" far="100"></a-camera>
+
+  <!-- Усе, що всередині, живе в системі координат Image Target: 1 од. = ширина цілі, +Z = від площини зображення до глядача -->
+  <a-entity id="anchor" mindar-image-target="targetIndex: 0">
+    <a-light type="ambient" intensity="0.95" color="#ffffff"></a-light>
+    <a-light type="hemisphere" intensity="0.55" color="#dfeaff" ground-color="#2b3a2f"></a-light>
+    <a-light type="directional" intensity="2.1" position="-0.6 -0.9 1.4" color="#fff3da"></a-light>
+
+
+    <a-entity id="rig" scale="0.0001 0.0001 0.0001" visible="false">
+      <a-image src="#shadow" width="0.74" height="0.74" position="0 -0.3 0.004" material="transparent: true; depthWrite: false"></a-image>
+      <!-- Діорама з лабораторної № 5: Y-вгору -> Z цілі, фронт діорами дивиться до нижнього краю обкладинки -->
+      <a-entity id="dio" position="0 -0.3 0.004" rotation="90 0 0">
+        <a-gltf-model id="mdl" class="clickable" src="#model" scale="2.6 2.6 2.6"></a-gltf-model>
+      </a-entity>
+      <!-- AR-накладка з лабораторної № 2: вертикальна картка над діорамою -->
+      <a-entity id="lab" visible="false" position="0 0.12 0.58" rotation="58 0 0">
+        <a-image id="labimg" src="#label" width="0.52" height="0.26" material="transparent: true; alphaTest: 0.02"></a-image>
+      </a-entity>
+    </a-entity>
+  </a-entity>
+</a-scene>
+
+<script>
+(() => {
+  const q = new URLSearchParams(location.search);
+  const ar = window.__ar = { t0: performance.now(), events: [], found: 0, lost: 0, firstFoundMs: null, spin: true };
+  const el = id => document.getElementById(id), $state = el("state"), $txt = el("stateTxt"), $hint = el("hint"), dbg = el("dbg");
+  const log = (type) => ar.events.push({ type, t: Math.round(performance.now() - ar.t0) });
+  if (q.get("debug")) dbg.style.display = "block";
+  const scene = el("scene"), sys = () => scene.systems["mindar-image-system"];
+  // Параметри згладжування (One Euro): можна перевизначити в адресі ?minCF=…&beta=…
+  scene.addEventListener("loaded", () => {
+    const s = sys(); if (!s) return;
+    // за результатами випробувань (розд. 3.6): згладжування One Euro сильніше за стандартне (0.001; 1000), яке на масштабі пікселів цілі майже не діє
+    s.filterMinCF = +(q.get("minCF") ?? 0.0001); s.filterBeta = +(q.get("beta") ?? 0.1);
+    s.missTolerance = +(q.get("miss") ?? 8); if (false) s.missTolerance = 0; if (q.get("warm")) s.warmupTolerance = +q.get("warm");
+    s.start();
+  });
+  scene.addEventListener("arReady", () => { el("boot").classList.add("hide"); log("arReady"); });
+  scene.addEventListener("arError", () => { el("boot").classList.remove("hide"); el("boot").innerHTML = '<div class="chip lost"><span class="dot"></span>Немає доступу до камери</div><div style="opacity:.75;font-size:13px;max-width:300px;text-align:center">Дозвольте камеру для цього сайту в налаштуваннях браузера й оновіть сторінку.</div>'; log("arError"); });
+  if (!window.isSecureContext) window.addEventListener("load", () => { el("boot").classList.remove("hide"); el("boot").innerHTML = '<div class="chip lost"><span class="dot"></span>Потрібне захищене з’єднання (https)</div><div style="opacity:.75;font-size:13px;max-width:300px;text-align:center">Відкрийте адресу, що починається з https://, яку показав сервер на ноутбуці.</div>'; });
+  window.addEventListener("load", () => setTimeout(() => { if (window.isSecureContext) el("boot").classList.add("hide"); }, 25000));
+
+  const anchor = el("anchor"), rig = el("rig");
+  AFRAME.registerComponent("pop-in", {   // поява: масштаб 0 -> 1 з пружним перельотом (крива spring з лаб. № 4)
+    init() { this.t = -1; },
+    play_(d = 900) { this.t = 0; this.d = d; this.el.object3D.visible = true; },
+    hide_() { this.t = -1; this.el.object3D.visible = false; this.el.object3D.scale.setScalar(0.0001); },
+    tick(time, dt) {
+      if (this.t < 0 || this.t >= this.d) return; this.t += dt; const x = Math.min(this.t / this.d, 1);
+      const c4 = (2 * Math.PI) / 3, e = x === 0 ? 0 : x === 1 ? 1 : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
+      this.el.object3D.scale.setScalar(Math.max(e, 0.0001));
+    }
+  });
+  rig.setAttribute("pop-in", "");
+  AFRAME.registerComponent("float-spin", {  // легке «плавання» картки + опційне обертання діорами
+    tick(time, dt) {
+      const lab = el("lab"); if (lab) lab.object3D.position.z = 0.58 + Math.sin(time / 700) * 0.018;
+      if (ar.spin) el("mdl").object3D.rotation.y += dt * 0.0006;
+    }
+  });
+  scene.setAttribute("float-spin", "");
+
+  const setState = (cls, text) => { $state.className = "chip " + cls; $txt.textContent = text; };
+  anchor.addEventListener("targetFound", () => {
+    ar.found++; log("targetFound"); if (ar.firstFoundMs === null) ar.firstFoundMs = Math.round(performance.now() - ar.t0);
+    setState("found", "Мітку розпізнано"); rig.components["pop-in"].play_(900); $hint.textContent = ar.spin ? "Торкніться моделі, щоб зупинити обертання" : "Торкніться моделі, щоб запустити обертання";
+  });
+  anchor.addEventListener("targetLost", () => {
+    ar.lost++; log("targetLost"); setState("lost", "Мітку втрачено · наведіть камеру на зображення"); rig.components["pop-in"].hide_();
+  });
+  ar.dist = () => { const o = anchor.object3D, e = o.matrix.elements; return o.visible ? Math.hypot(e[12], e[13], e[14]) / (1080 / 14.8) : null; };
+  const toggle = () => { ar.spin = !ar.spin; $hint.textContent = ar.spin ? "Торкніться моделі, щоб зупинити обертання" : "Торкніться моделі, щоб запустити обертання"; log(ar.spin ? "spinOn" : "spinOff"); };
+  ["mdl", "labimg"].forEach(id => el(id).addEventListener("click", toggle));
+  if (q.get("debug")) setInterval(() => {
+    const o = anchor.object3D, e = o.matrix.elements, vis = o.visible, d = Math.hypot(e[12], e[13], e[14]) / (1080 / 14.8);   // переміщення в пікселях цілі (1080 пкс = 14,8 см)
+    dbg.textContent = `target: ${vis ? "TRACKING" : "—"}\nfound/lost: ${ar.found}/${ar.lost}\nfirst lock: ${ar.firstFoundMs ?? "—"} мс\nвідстань: ${vis ? d.toFixed(1) + " см" : "—"}`;
+  }, 200);
+})();
+</script>
+</body>
+</html>
